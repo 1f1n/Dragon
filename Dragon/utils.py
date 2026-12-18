@@ -84,7 +84,7 @@ def choices(chain: str) -> Union[Tuple[List[str], str], str]:
             "Top Traders Scraper",
             "All Transaction Scan",
             "Get Transaction By Timestamp",
-            "Copy Wallet Finder",
+            "Copy Trade Finder",
             "Top Holders Scraper",
             "Early Buyers Scraper",
             "Purge All Files",
@@ -92,7 +92,7 @@ def choices(chain: str) -> Union[Tuple[List[str], str], str]:
         ]
     elif chainLower == "ethereum":
         options = [
-            "Placeholder",
+            "Copy Trade Finder",
             "Bulk Wallet Checker",
             "Top Traders Scraper",
             "All Transaction Scan",
@@ -101,7 +101,7 @@ def choices(chain: str) -> Union[Tuple[List[str], str], str]:
             "Quit",
         ]
     elif chainLower == "binance smart chain":
-        options = ["Bulk Wallet Checker", "Top Traders Scraper", "Purge All Files", "Quit"]
+        options = ["Bulk Wallet Checker", "Top Traders Scraper", "Copy Trade Finder", "Purge All Files", "Quit"]
     elif chainLower == "gmgn":
         options = ["Pump.Fun", "Moonshot", "Purge All Files", "Quit"]
     else:

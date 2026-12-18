@@ -93,10 +93,17 @@ Get Transaction By Timestamp
 <p>Go to any token on GMGN and click on the candle stick, it will give you the transactions then.</p>
 
 <h1 align="left">
-Copy Wallet Finder
+Copy Trade Finder
 </h1>
-
-[Use This](https://github.com/1f1n/solana-check-contested-wallets)
+<p>Find wallets that make money <b>and</b> that you would still make money copying. Available on Solana, Ethereum and BSC.</p>
+<p>
+1. Pick where the candidates come from: the top traders of tokens that pumped (recommended), a wallet list, or GMGN's smart money and KOL feed (needs <code>GMGN_API_KEY</code>).<br>
+2. Enter how many wallets to score, threads and proxies.<br>
+3. Each wallet gets a <b>track record</b> score (win rate, return on money put in, how rarely it takes big losses, whether it is still winning this week, number of trades) and a <b>copyability</b> score (hold time, trade pace, how early it buys, how often it flips within seconds, and the return left after your delay, slippage and fees).<br>
+4. Wallets are marked <b>COPY</b>, <b>WATCH</b> or <b>SKIP</b>. SKIP always says why: bot-speed trading, holds under a minute, sniper / sandwich bot / token creator, under $500 profit in 30 days, too few trades, losing this week, or a negative copy ROI after costs.<br>
+5. Results go to <code>Dragon/data/&lt;Chain&gt;/CopyTrade/</code>: a ranked CSV with every score and reason, and a .txt of the COPY wallets ready to load into your copy-trade bot.
+</p>
+<p>The cost model assumes a 3 second delay, 3% slippage and a 1% bot fee per side, and $0.30 in transaction fees per trade. Change them in <code>Settings</code> in <code>Dragon/copytrade.py</code>. Scores are an estimate from past trades, not a promise of future profit: start any copy small.</p>
 
 <h1 align="left">
 Top Holders Scraper

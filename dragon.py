@@ -4,6 +4,7 @@ from Dragon import (
     EthBulkWalletChecker, EthTopTraders, EthTimestampTransactions, EthScanAllTx,
     utils, checkProxyFile, updateDragon,
     BscBulkWalletChecker, BscTopTraders,
+    CopyTradeFinder, EthCopyTradeFinder, BscCopyTradeFinder,
     gmgnTools, GMGN
 )
 from Dragon.net import officialApi
@@ -127,6 +128,30 @@ def promptSkipWallets():
             return choice == "Y"
         print("[🐲] Invalid input.")
 
+def copyTrade(finder, chainName):
+    """Find wallets that are profitable AND worth copying."""
+    print(f"\n[{utils.Fore.RED}1{utils.Fore.WHITE}] Top traders of tokens that pumped (recommended)")
+    print(f"[{utils.Fore.RED}2{utils.Fore.WHITE}] A wallet list")
+    print(f"[{utils.Fore.RED}3{utils.Fore.WHITE}] GMGN smart money and KOL feed (needs GMGN_API_KEY)\n")
+    source = input("[❓] Source > ").strip()
+    if source not in ("1", "2", "3"):
+        print("[🐲] Invalid choice.")
+        return
+    items = getContracts(chainName) if source in ("1", "2") else []
+    try:
+        maxWallets = int(input("[❓] Max wallets to score (default 100) > ").strip() or 100)
+    except ValueError:
+        maxWallets = 100
+    threads = getThreads()
+    useProxies = getProxiesSetting()
+    if source == "1":
+        finder.findFromTokens(items, threads, useProxies, maxWallets)
+    elif source == "2":
+        finder.run(items, threads, useProxies, maxWallets)
+    else:
+        finder.findFromFeeds(threads, useProxies, maxWallets)
+
+
 def gmgn():
     gmgnInstance = GMGN()
     options, optionsChoice = utils.choices(chain="GMGN")
@@ -185,7 +210,10 @@ def eth():
                 print("[🐲] Invalid choice.")
                 continue
             print(f"[🐲] Selected {options[optInput - 1]}")
-            if optInput == 2:
+            if optInput == 1:
+                copyTrade(EthCopyTradeFinder(), "Ethereum")
+                print(optionsChoice)
+            elif optInput == 2:
                 if len(files) < 2:
                     print("[🐲] No files available.")
                     print(optionsChoice)
@@ -288,7 +316,7 @@ def solana():
                 timestampInstance.getTxByTimestamp(contractAddress, threads, startTimestamp, endTimestamp, useProxies)
                 print(optionsChoice)
             elif optInput == 6:
-                print(f"\n[🐲] Read This -> https://github.com/1f1n/solana-check-contested-wallets\n")
+                copyTrade(CopyTradeFinder(), "Solana")
                 print(optionsChoice)
             elif optInput == 7:
                 contractAddresses = getContracts()
@@ -327,7 +355,7 @@ def bsc():
     while True:
         try:
             optInput = int(input("\n[❓] Choice > "))
-            if optInput not in range(1, 5):
+            if optInput not in range(1, 6):
                 print("[🐲] Invalid choice.")
                 continue
 
@@ -350,10 +378,13 @@ def bsc():
                 topTradersInstance.topTraderData(contractAddresses, threads, useProxies)
                 print(optionsChoice)
             elif optInput == 3:
+                copyTrade(BscCopyTradeFinder(), "BSC")
+                print(optionsChoice)
+            elif optInput == 4:
                 purgeFilesUtil(chain="BSC")
                 print("[🐲] Successfully purged files.")
                 print(optionsChoice)
-            elif optInput == 4:
+            elif optInput == 5:
                 print("[🐲] Thank you for using Dragon.")
                 break
         except ValueError as e:

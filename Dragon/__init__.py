@@ -7,5 +7,6 @@ from Dragon.bundle import BundleFinder
 from Dragon.wallet import BulkWalletChecker, EthBulkWalletChecker, BscBulkWalletChecker
 from Dragon.timestamp import TimestampTransactions, EthTimestampTransactions
 from Dragon.earlyBuyers import EarlyBuyers
+from Dragon.copytrade import CopyTradeFinder, EthCopyTradeFinder, BscCopyTradeFinder
 
 from Dragon.gmgn import GMGN

@@ -401,6 +401,9 @@ class GmgnOpenApi:
         "/v1/market/token_top_holders": 5,
         "/v1/user/wallet_stats": 3,
         "/v1/user/wallet_profits": 3,
+        "/v1/user/wallet_activity": 3,
+        "/v1/user/smartmoney": 1,
+        "/v1/user/kol": 1,
         "/v1/token/info": 1,
     }
 
@@ -501,6 +504,24 @@ class GmgnOpenApi:
     def walletProfits(self, chain: str, wallets: List[str], period: str = "7d") -> List[Dict[str, Any]]:
         body = {"chain": chain, "period": period, "wallet_addresses": wallets}
         return self.rows(self.call("POST", "/v1/user/wallet_profits", body=body))
+
+    def walletActivity(self, chain: str, wallet: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """Most recent buys and sells of a wallet (one page)."""
+        data = self.call("GET", "/v1/user/wallet_activity",
+                         {"chain": chain, "wallet_address": wallet, "limit": limit})
+        if isinstance(data, dict) and isinstance(data.get("data"), dict):
+            data = data["data"]
+        if isinstance(data, dict):
+            data = data.get("activities", data.get("list", []))
+        return data if isinstance(data, list) else []
+
+    def smartMoneyTrades(self, chain: str, limit: int = 200) -> List[Dict[str, Any]]:
+        """Recent trades by wallets GMGN tags as smart money."""
+        return self.rows(self.call("GET", "/v1/user/smartmoney", {"chain": chain, "limit": limit}))
+
+    def kolTrades(self, chain: str, limit: int = 200) -> List[Dict[str, Any]]:
+        """Recent trades by wallets GMGN tags as KOLs."""
+        return self.rows(self.call("GET", "/v1/user/kol", {"chain": chain, "limit": limit}))
 
 
 _API_SINGLETON: Dict[str, Optional[GmgnOpenApi]] = {}
