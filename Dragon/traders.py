@@ -1,193 +1,149 @@
 import json
-import time
-import random
-import tls_client
-
-from fake_useragent import UserAgent
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from threading import Event
-globalRatelimitEvent = Event()
+from Dragon.net import (
+    GmgnApiError, GmgnScraper, cleanAddresses, ensureDir, log, officialApi,
+    shorten, toFloat, usd,
+)
 
-ua = UserAgent(os='linux', browsers=['firefox'])
+CHAIN_FOLDERS = {"sol": "Solana", "eth": "Ethereum", "bsc": "BSC"}
+
+
+def traderRow(trader: dict) -> dict:
+    """Normalise one trader/holder row from either the website or the official API."""
+    cost = trader.get("total_cost", trader.get("history_bought_cost"))
+    realized = toFloat(trader.get("realized_profit")) or 0.0
+    unrealized = toFloat(trader.get("unrealized_profit")) or 0.0
+    multiplier = toFloat(trader.get("profit_change"))
+    if multiplier is None and toFloat(cost):
+        multiplier = (realized + unrealized) / toFloat(cost)
+    return {
+        "boughtUsd": usd(cost),
+        "totalProfit": usd(realized),
+        "unrealizedProfit": usd(unrealized),
+        "multiplier": f"{multiplier:.2f}x" if multiplier is not None else "?",
+        "buys": str(trader.get("buy_tx_count_cur", trader.get("buy_count", "?"))),
+        "sells": str(trader.get("sell_tx_count_cur", trader.get("sell_count", "?"))),
+        "tags": trader.get("tags") or trader.get("maker_token_tags") or [],
+        "_profit": realized + unrealized,
+    }
+
 
 class TopTraders:
+    """Top 100 traders of each token, and the wallets that show up on several tokens."""
+
+    chain = "sol"
+    kind = "TopTraders"
+    label = "top traders"
 
     def __init__(self):
-        self.sendRequest = tls_client.Session(client_identifier='chrome_103')
-        
-        self.shorten = lambda s: f"{s[:4]}...{s[-5:]}" if len(s) >= 9 else s
         self.allData = {}
         self.allAddresses = set()
         self.addressFrequency = defaultdict(int)
         self.totalTraders = 0
-        self.proxyPosition = 0
-    
-    def randomise(self):
-        self.identifier = random.choice(
-            [browser for browser in tls_client.settings.ClientIdentifiers.__args__
-             if browser.startswith(('chrome', 'safari', 'firefox', 'opera'))]
-        )
-        parts = self.identifier.split('_')
-        identifier, version, *rest = parts
-        identifier = identifier.capitalize()
-        
-        self.sendRequest = tls_client.Session(random_tls_extension_order=True, client_identifier=self.identifier)
-        self.sendRequest.timeout_seconds = 60
+        self.scraper = None
 
-        if identifier == 'Opera':
-            identifier = 'Chrome'
-            osType = 'Windows'
-        elif version.lower() == 'ios':
-            osType = 'iOS'
-        else:
-            osType = 'Windows'
+    # -- fetching -------------------------------------------------------------
+    def websiteUrl(self, contractAddress: str) -> str:
+        return (f"https://gmgn.ai/vas/api/v1/token_traders/{self.chain}/{contractAddress}"
+                f"?orderby=realized_profit&direction=desc&limit=100")
 
-        try:
-            self.user_agent = UserAgent(os=[osType]).random
-        except Exception:
-            self.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:82.0) Gecko/20100101 Firefox/82.0"
+    def fetchOfficial(self, api, contractAddress: str):
+        return api.topTraders(self.chain, contractAddress, limit=100, orderBy="profit")
 
-        self.headers = {
-            'Host': 'gmgn.ai',
-            'accept': 'application/json, text/plain, */*',
-            'accept-language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-            'dnt': '1',
-            'priority': 'u=1, i',
-            'referer': 'https://gmgn.ai/?chain=sol',
-            'user-agent': self.user_agent
-        }
-
-    def loadProxies(self):
-        with open("Dragon/data/Proxies/proxies.txt", 'r') as file:
-            proxies = file.read().splitlines()
-
-        formatted_proxies = []
-        for proxy in proxies:
-            if ':' in proxy:  
-                parts = proxy.split(':')
-                if len(parts) == 4:
-                    ip, port, username, password = parts
-                    formatted_proxies.append({
-                        'http': f"http://{username}:{password}@{ip}:{port}",
-                        'https': f"http://{username}:{password}@{ip}:{port}"
-                    })
-                else:
-                    formatted_proxies.append({
-                        'http': f"http://{proxy}",
-                        'https': f"http://{proxy}"
-                    })
-            else:
-                formatted_proxies.append(f"http://{proxy}")        
-        return formatted_proxies
-
-    def configureProxy(self, proxy):
-        if isinstance(proxy, dict): 
-            self.sendRequest.proxies = {
-                'http': proxy.get('http'),
-                'https': proxy.get('https')
-            }
-        elif isinstance(proxy, str):
-            self.sendRequest.proxies = {
-                'http': proxy,
-                'https': proxy
-            }
-        else:
-            self.sendRequest.proxies = None
-        return proxy
-    
-    def getNextProxy(self):
-        proxies = self.loadProxies()
-        proxy = proxies[self.proxyPosition % len(proxies)]
-        self.proxyPosition += 1
-        return proxy
-
-    def fetchTopTraders(self, contractAddress: str, useProxies):
-        url = f"https://gmgn.ai/vas/api/v1/token_traders/sol/{contractAddress}?orderby=realized_profit&direction=desc&limit=100"
-        retries = 3
-
-        for attempt in range(retries):
+    def fetchTopTraders(self, contractAddress: str, useProxies=False):
+        api = officialApi()
+        if api:
             try:
-                if globalRatelimitEvent.is_set():
-                    print(f"[🐲] Global rate limit active. Waiting before fetching top traders for contract {contractAddress}...")
-                    globalRatelimitEvent.wait()
-                
-                self.randomise()
-                proxy = self.getNextProxy() if useProxies else None
-                self.configureProxy(proxy)
-                response = self.sendRequest.get(url, headers=self.headers, allow_redirects=True)
-                
-                if response.status_code == 429:
-                    print(f"[🐲] Received 429 for contract {contractAddress}. Triggering global cooldown for 7.5 seconds...")
-                    globalRatelimitEvent.set()
-                    time.sleep(7.5)
-                    globalRatelimitEvent.clear()
-                    continue
+                rows = self.fetchOfficial(api, contractAddress)
+                log(f"Grabbed {len(rows)} {self.label} for {contractAddress} (official API)")
+                return rows
+            except GmgnApiError as error:
+                log(f"Official API failed for {contractAddress} ({error}), using the website instead.")
 
-                data = response.json().get('data', None).get("list", None)
-                if data:
-                    print(f"[🐲] Successfully grabbed top traders for {contractAddress}")
-                    return data
-            except Exception as e:
-                print(f"[🐲] Error fetching data on attempt {attempt+1} for contract {contractAddress}: {e}")
-                
-            time.sleep(1)
-        
-        print(f"[🐲] Failed to fetch data for contract {contractAddress} after {retries} attempts.")
-        return []
+        if self.scraper is None:
+            self.scraper = GmgnScraper(useProxies, chain=self.chain)
+        data = self.scraper.getData(self.websiteUrl(contractAddress))
+        rows = data.get("list", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if rows:
+            log(f"Grabbed {len(rows)} {self.label} for {contractAddress}")
+        else:
+            log(f"No {self.label} found for {contractAddress}")
+        return rows
 
-    def topTraderData(self, contractAddresses, threads, useProxies):
-        with ThreadPoolExecutor(max_workers=threads) as executor:
-            futures = {executor.submit(self.fetchTopTraders, address, useProxies): address for address in contractAddresses}
-            
+    def keep(self, row: dict, normalised: dict) -> bool:
+        # Only wallets that made money on the token. The old check kept any
+        # non-zero multiplier, so losing wallets ended up in the list too.
+        return normalised["_profit"] > 0
+
+    # -- collecting -----------------------------------------------------------
+    def collect(self, contractAddress: str, rows):
+        self.totalTraders += len(rows)
+        for row in rows:
+            address = row.get("address") or row.get("maker")
+            if not address:
+                continue
+            normalised = traderRow(row)
+            if not self.keep(row, normalised):
+                continue
+            normalised.pop("_profit", None)
+            self.addressFrequency[address] += 1
+            self.allAddresses.add(address)
+            # Keep every token a wallet appears on. The old code overwrote the
+            # entry, so the most interesting wallets (repeat winners) lost data.
+            entry = self.allData.setdefault(address, {"appearances": 0, "tokens": {}})
+            entry["tokens"][contractAddress] = normalised
+            entry["appearances"] = len(entry["tokens"])
+
+    def topTraderData(self, contractAddresses, threads=10, useProxies=False):
+        contractAddresses = cleanAddresses(contractAddresses, self.chain)
+        if not contractAddresses:
+            log("No valid contract addresses to scan.")
+            return
+        self.scraper = GmgnScraper(useProxies, chain=self.chain)
+
+        with ThreadPoolExecutor(max_workers=max(1, min(threads, len(contractAddresses)))) as executor:
+            futures = {executor.submit(self.fetchTopTraders, address, useProxies): address
+                       for address in contractAddresses}
             for future in as_completed(futures):
-                contract_address = futures[future]
-                response = future.result()
+                self.collect(futures[future], future.result() or [])
 
-                self.allData[contract_address] = {}
-                self.totalTraders += len(response)
+        self.save(contractAddresses)
 
-                for top_trader in response:
-                    multiplier_value = top_trader['profit_change']
-                    
-                    if multiplier_value:
-                        address = top_trader['address']
-                        self.addressFrequency[address] += 1 
-                        self.allAddresses.add(address)
-                        
-                        bought_usd = f"${top_trader['total_cost']:,.2f}"
-                        total_profit = f"${top_trader['realized_profit']:,.2f}"
-                        unrealized_profit = f"${top_trader['unrealized_profit']:,.2f}"
-                        multiplier = f"{multiplier_value:.2f}x"
-                        buys = f"{top_trader['buy_tx_count_cur']}"
-                        sells = f"{top_trader['sell_tx_count_cur']}"
-                        
-                        self.allData[address] = {
-                            "boughtUsd": bought_usd,
-                            "totalProfit": total_profit,
-                            "unrealizedProfit": unrealized_profit,
-                            "multiplier": multiplier,
-                            "buys": buys,
-                            "sells": sells
-                        }
-        
-        repeatedAddresses = [address for address, count in self.addressFrequency.items() if count > 1]
-        
-        identifier = self.shorten(list(self.allAddresses)[0])
-        
-        with open(f'Dragon/data/Solana/TopTraders/allTopAddresses_{identifier}.txt', 'w') as av:
-            for address in self.allAddresses:
-                av.write(f"{address}\n")
+    # -- output ---------------------------------------------------------------
+    def save(self, contractAddresses):
+        if not self.allAddresses:
+            log(f"No profitable {self.label} found for {len(contractAddresses)} token(s).")
+            return
 
-        if repeatedAddresses:
-            with open(f'Dragon/data/Solana/TopTraders/repeatedTopTraders_{identifier}.txt', 'w') as ra:
-                for address in repeatedAddresses:
-                    ra.write(f"{address}\n")
-            print(f"[🐲] Saved {len(repeatedAddresses)} repeated addresses to repeatedTopTraders_{identifier}.txt")
+        folder = ensureDir(os.path.join("Dragon", "data", CHAIN_FOLDERS[self.chain], self.kind))
+        identifier = shorten(contractAddresses[0])
+        repeated = sorted((a for a, c in self.addressFrequency.items() if c > 1),
+                          key=lambda a: -self.addressFrequency[a])
+        ordered = sorted(self.allAddresses, key=lambda a: -self.addressFrequency[a])
 
-        with open(f'Dragon/data/Solana/TopTraders/topTraders_{identifier}.json', 'w') as tt:
-            json.dump(self.allData, tt, indent=4)
+        with open(os.path.join(folder, f"allTopAddresses_{identifier}.txt"), "w") as fileObj:
+            fileObj.writelines(f"{address}\n" for address in ordered)
 
-        print(f"[🐲] Saved {self.totalTraders} top traders for {len(contractAddresses)} tokens to allTopAddresses_{identifier}.txt")
-        print(f"[🐲] Saved {len(self.allAddresses)} top trader addresses to topTraders_{identifier}.json")
+        if repeated:
+            name = f"repeated{self.kind}_{identifier}.txt"
+            with open(os.path.join(folder, name), "w") as fileObj:
+                fileObj.writelines(f"{address}\n" for address in repeated)
+            log(f"Saved {len(repeated)} wallets found on more than one token to {name}")
+
+        with open(os.path.join(folder, f"{self.kind}_{identifier}.json"), "w") as fileObj:
+            json.dump({a: self.allData[a] for a in ordered}, fileObj, indent=4)
+
+        log(f"Checked {self.totalTraders} {self.label} across {len(contractAddresses)} token(s).")
+        log(f"Saved {len(self.allAddresses)} profitable addresses to allTopAddresses_{identifier}.txt "
+            f"and {self.kind}_{identifier}.json")
+
+
+class EthTopTraders(TopTraders):
+    chain = "eth"
+
+
+class BscTopTraders(TopTraders):
+    chain = "bsc"

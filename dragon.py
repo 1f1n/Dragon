@@ -1,11 +1,12 @@
 from Dragon import (
     BundleFinder, ScanAllTx, BulkWalletChecker, TopTraders, TimestampTransactions,
-    CopyTradeWalletFinder, TopHolders, EarlyBuyers,
+    TopHolders, EarlyBuyers,
     EthBulkWalletChecker, EthTopTraders, EthTimestampTransactions, EthScanAllTx,
     utils, checkProxyFile, updateDragon,
     BscBulkWalletChecker, BscTopTraders,
     gmgnTools, GMGN
 )
+from Dragon.net import officialApi
 
 purgeFilesUtil = utils.purgeFiles
 clearScreen = utils.clear
@@ -39,8 +40,8 @@ def getProxiesSetting():
         else:
             print("[🐲] Invalid input. Please enter Y or N.")
 
-def getSolanaContracts():
-    utils.selectContractAddressInput()
+def getContracts(chainName="Solana"):
+    utils.selectContractAddressInput(chainName)
 
     while True:
         try:
@@ -55,7 +56,7 @@ def getSolanaContracts():
                 print("[🐲] No valid contracts entered.")
 
             elif method == 2:
-                return selectFile("Solana")
+                return selectFile(chainName)
 
             elif method == 3:
                 filePath = input("[🐲] Enter full file path > ").strip()
@@ -198,22 +199,17 @@ def eth():
             elif optInput == 3:
                 threads = getThreads()
                 useProxies = getProxiesSetting()
-                with open('Dragon/data/Ethereum/TopTraders/tokens.txt', 'r') as fp:
-                    contractAddresses = fp.read().splitlines()
-                if contractAddresses:
-                    print(f"[🐲] Loaded {len(contractAddresses)} contract addresses")
-                    topTradersInstance.topTraderData(contractAddresses, threads, useProxies)
-                else:
-                    print("[🐲] Tokens file is empty.")
+                contractAddresses = getContracts("Ethereum")
+                topTradersInstance.topTraderData(contractAddresses, threads, useProxies)
                 print(optionsChoice)
             elif optInput == 4:
-                contractAddress = getContractAddress("Ethereum", [40, 41, 42])
+                contractAddress = getContractAddress([42])
                 threads = getThreads()
                 useProxies = getProxiesSetting()
                 scanInstance.getAllTxMakers(contractAddress, threads, useProxies)
                 print(optionsChoice)
             elif optInput == 5:
-                contractAddress = getContractAddress("Ethereum", [40, 41, 42])
+                contractAddress = getContractAddress([42])
                 threads = getThreads()
                 useProxies = getProxiesSetting()
                 print("[🐲] Get UNIX Timestamps here > https://www.unixtimestamp.com")
@@ -243,7 +239,6 @@ def solana():
     scanInstance = ScanAllTx()
     walletCheck = BulkWalletChecker()
     topTradersInstance = TopTraders()
-    copyTradeInstance = CopyTradeWalletFinder()
     topHoldersInstance = TopHolders()
     earlyBuyersInstance = EarlyBuyers()
 
@@ -271,7 +266,7 @@ def solana():
                 walletCheck.fetchWalletData(wallets, threads=threads, skipWallets=skipWallets, useProxies=useProxies)
                 print(optionsChoice)
             elif optInput == 3:
-                contractAddresses = getSolanaContracts()
+                contractAddresses = getContracts()
                 threads = getThreads()
                 useProxies = getProxiesSetting()
                 topTradersInstance.topTraderData(contractAddresses, threads, useProxies)
@@ -291,17 +286,18 @@ def solana():
                 startTimestamp = int(input("[❓] Start UNIX Timestamp > "))
                 endTimestamp = int(input("[❓] End UNIX Timestamp > "))
                 timestampInstance.getTxByTimestamp(contractAddress, threads, startTimestamp, endTimestamp, useProxies)
+                print(optionsChoice)
             elif optInput == 6:
-                print(f"\n[🐲] Read This -> https://github.com/1f1n/Dragon#copy-wallet-finder\n")
+                print(f"\n[🐲] Read This -> https://github.com/1f1n/solana-check-contested-wallets\n")
                 print(optionsChoice)
             elif optInput == 7:
-                contractAddresses = getSolanaContracts()
+                contractAddresses = getContracts()
                 threads = getThreads()
                 useProxies = getProxiesSetting()
                 topHoldersInstance.topHolderData(contractAddresses, threads, useProxies)
                 print(optionsChoice)
             elif optInput == 8:
-                contractAddresses = getSolanaContracts()
+                contractAddresses = getContracts()
                 buyers = int(input("[❓] Amount of Early Buyers > "))
                 if buyers > 100:
                     print("[🐲] Maximum early buyers is 100. Defaulting to 40.")
@@ -309,6 +305,7 @@ def solana():
                 threads = getThreads()
                 useProxies = getProxiesSetting()
                 earlyBuyersInstance.earlyBuyersdata(contractAddresses, threads, useProxies, buyers)
+                print(optionsChoice)
             elif optInput == 9:
                 purgeFilesUtil(chain="Solana")
                 print("[🐲] Successfully purged files.")
@@ -349,12 +346,8 @@ def bsc():
             elif optInput == 2:
                 threads = getThreads()
                 useProxies = getProxiesSetting()
-                with open('Dragon/data/BSC/TopTraders/tokens.txt', 'r') as fp:
-                    contractAddresses = fp.read().splitlines()
-                if contractAddresses:
-                    topTradersInstance.topTraderData(contractAddresses, threads, useProxies)
-                else:
-                    print("[🐲] Tokens file is empty.")
+                contractAddresses = getContracts("BSC")
+                topTradersInstance.topTraderData(contractAddresses, threads, useProxies)
                 print(optionsChoice)
             elif optInput == 3:
                 purgeFilesUtil(chain="BSC")
@@ -369,6 +362,10 @@ def bsc():
 
 if __name__ == "__main__":
     print(bannerText)
+    if officialApi():
+        print("[🐲] Official GMGN API key found: top traders, top holders and wallet checks use it.\n")
+    else:
+        print("[🐲] Tip: set GMGN_API_KEY in a .env file for faster, more reliable results (see README).\n")
     chains, chainsChoice = utils.chains()
     print(chainsChoice)
     while True:
