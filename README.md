@@ -23,6 +23,27 @@ python dragon.py
 `
 
 <h1 align="left">
+Official GMGN API (recommended)
+</h1>
+<p>GMGN now offers an official API that is not behind Cloudflare. With a key, Top Traders, Top Holders and the Bulk Wallet Checker use it first and fall back to the website if it fails. Bulk wallet checks with "skip inactive wallets" filter 100 wallets per request.</p>
+<p>
+1. Get a free API key at <a href="https://gmgn.ai/ai">gmgn.ai/ai</a>.<br>
+2. Create a file named <code>.env</code> next to <code>dragon.py</code>:<br>
+<code>GMGN_API_KEY=your_key_here</code><br>
+3. Optional: set <code>GMGN_RATE_LIMIT</code> to your plan's rate (Free 5, Plus 20, Pro 50).<br><br>
+<code>.env</code> is git-ignored, so your key is never committed.
+</p>
+
+<h1 align="left">
+Tests
+</h1>
+
+`
+python -m unittest discover tests
+`
+<br>The tests fake GMGN's responses, so they run offline.
+
+<h1 align="left">
 Bundle Checker 
 </h1>
 <p>Check if a Solana contract has had multiple buys bundled into one transaction.</p>

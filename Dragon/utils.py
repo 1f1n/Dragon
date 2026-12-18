@@ -45,9 +45,9 @@ def chains() -> Tuple[List[str], str]:
     )
     return options, optionsChoice
 
-def selectContractAddressInput():
+def selectContractAddressInput(chainName: str = "Solana"):
     print(f"\n[{Fore.RED}1{Fore.WHITE}] Manual input (paste one or multiple separated by commas)")
-    print(f"[{Fore.RED}2{Fore.WHITE}] Choose a file from Dragon/data/Solana")
+    print(f"[{Fore.RED}2{Fore.WHITE}] Choose a file from Dragon/data/{chainName}")
     print(f"[{Fore.RED}3{Fore.WHITE}] Enter a custom file path\n")
 
 def gmgnTools(site: str) -> Union[Tuple[List[str], str], str]:
@@ -118,6 +118,7 @@ def searchForTxt(chain: str) -> Tuple[str, List[str]]:
         "solana": "Solana",
         "ethereum": "Ethereum",
         "binance smart chain": "BSC",
+        "bsc": "BSC",
         "gmgn": "GMGN",
     }
     chainKey = chain.lower()
@@ -186,9 +187,11 @@ def purgeFiles(chain: str) -> None:
                         os.remove(filePath)
 
 
+UPDATE_URL = "https://github.com/ProtectEarthX/Dragon/archive/refs/heads/main.zip"
+
+
 def updateDragon() -> None:
-    zipUrl = "https://github.com/1f1n/Dragon/archive/refs/heads/main.zip"
-    response = requests.get(zipUrl)
+    response = requests.get(UPDATE_URL, timeout=60)
     response.raise_for_status()
 
     with zipfile.ZipFile(io.BytesIO(response.content)) as zipObj:
@@ -197,6 +200,9 @@ def updateDragon() -> None:
             if member.endswith("/"):
                 continue
             relPath = member[len(root):]
+            # Never overwrite the user's own token lists, wallet lists, proxies or results.
+            if relPath.startswith("Dragon/data/") or relPath == ".env":
+                continue
             target = os.path.join(".", relPath)
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with zipObj.open(member) as src, open(target, "wb") as dst:
