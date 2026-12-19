@@ -1,191 +1,98 @@
 import json
-import time
-import random
-import tls_client
-
-from fake_useragent import UserAgent
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
 from collections import defaultdict
-from threading import Event
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
-globalRatelimitEvent = Event()
+from Dragon.net import GmgnScraper, cleanAddresses, ensureDir, log, shorten, usd
+from Dragon.trades import iterTradePages
+
+INSIDER_TAGS = {"creator", "dev_team", "dev"}
+
 
 class EarlyBuyers:
+    """The first N wallets to buy each token, leaving out the dev and its team."""
+
+    chain = "sol"
 
     def __init__(self):
-        self.shorten = lambda s: f"{s[:4]}...{s[-5:]}" if len(s) >= 9 else s
         self.allData = {}
         self.allAddresses = set()
         self.addressFrequency = defaultdict(int)
         self.totalBuyers = 0
-        self.proxyPosition = 0
+        self.scraper = None
 
-    def randomise(self):
-        self.identifier = random.choice(
-            [browser for browser in tls_client.settings.ClientIdentifiers.__args__
-             if browser.startswith(('chrome', 'safari', 'firefox', 'opera'))]
-        )
-        parts = self.identifier.split('_')
-        identifier, version, *rest = parts
-        identifier = identifier.capitalize()
-        
-        self.sendRequest = tls_client.Session(random_tls_extension_order=True, client_identifier=self.identifier)
-        self.sendRequest.timeout_seconds = 60
+    def fetchEarlyBuyers(self, contractAddress: str, useProxies=False, buyers: int = 40):
+        """Oldest trades first, keeping only buys by wallets that are not the dev.
 
-        if identifier == 'Opera':
-            identifier = 'Chrome'
-            osType = 'Windows'
-        elif version.lower() == 'ios':
-            osType = 'iOS'
-        else:
-            osType = 'Windows'
-
-        try:
-            self.user_agent = UserAgent(os=[osType]).random
-        except Exception:
-            self.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:82.0) Gecko/20100101 Firefox/82.0"
-
-        self.headers = {
-            'Host': 'gmgn.ai',
-            'accept': 'application/json, text/plain, */*',
-            'accept-language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-            'dnt': '1',
-            'priority': 'u=1, i',
-            'referer': 'https://gmgn.ai/?chain=sol',
-            'user-agent': self.user_agent
-        }
-
-    def loadProxies(self):
-        with open("Dragon/data/Proxies/proxies.txt", 'r') as file:
-            proxies = file.read().splitlines()
-
-        formatted_proxies = []
-        for proxy in proxies:
-            if ':' in proxy:
-                parts = proxy.split(':')
-                if len(parts) == 4:
-                    ip, port, username, password = parts
-                    formatted_proxies.append({
-                        'http': f"http://{username}:{password}@{ip}:{port}",
-                        'https': f"http://{username}:{password}@{ip}:{port}"
-                    })
-                else:
-                    formatted_proxies.append({
-                        'http': f"http://{proxy}",
-                        'https': f"http://{proxy}"
-                    })
-            else:
-                formatted_proxies.append(f"http://{proxy}")
-        return formatted_proxies
-
-    def configureProxy(self, proxy):
-        if isinstance(proxy, dict):
-            self.sendRequest.proxies = {
-                'http': proxy.get('http'),
-                'https': proxy.get('https')
-            }
-        elif isinstance(proxy, str):
-            self.sendRequest.proxies = {
-                'http': proxy,
-                'https': proxy
-            }
-        else:
-            self.sendRequest.proxies = None
-        return proxy
-
-    def getNextProxy(self):
-        proxies = self.loadProxies()
-        proxy = proxies[self.proxyPosition % len(proxies)]
-        self.proxyPosition += 1
-        return proxy
-
-    def fetchEarlyBuyers(self, contractAddress: str, useProxies, buyers):
-        url = f"https://gmgn.ai/vas/api/v1/token_trades/sol/{contractAddress}?revert=true"
-        retries = 3
-
-        for attempt in range(retries):
-            try:
-                if globalRatelimitEvent.is_set():
-                    print(f"[🐲] Global rate limit active. Waiting before fetching early buyers for contract {contractAddress}...")
-                    globalRatelimitEvent.wait()
-                    
-                self.randomise()
-                proxy = self.getNextProxy() if useProxies else None
-                self.configureProxy(proxy)
-                response = self.sendRequest.get(url, headers=self.headers, allow_redirects=True)
-                
-                if response.status_code == 429:
-                    print(f"[🐲] Received 429 for contract {contractAddress}. Triggering global cooldown for 7.5 seconds...")
-                    globalRatelimitEvent.set()
-                    time.sleep(7.5)
-                    globalRatelimitEvent.clear()
+        The old version returned the whole first page (sells, dev buys and
+        repeat buys included) and never read past it.
+        """
+        found = []
+        seen = set()
+        pages = iterTradePages(self.scraper, self.chain, contractAddress,
+                               params={"revert": "true"}, maxPages=10)
+        for history in pages:
+            for trade in history:
+                maker = trade.get("maker")
+                if trade.get("event") != "buy" or not maker or maker in seen:
                     continue
+                tags = set(trade.get("maker_token_tags") or []) | set(trade.get("maker_tags") or [])
+                if tags & INSIDER_TAGS:
+                    continue
+                seen.add(maker)
+                found.append(trade)
+                if len(found) >= buyers:
+                    break
+            if len(found) >= buyers:
+                break
+        log(f"Found {len(found)} early buyers for {contractAddress}")
+        return found
 
-                data = response.json().get('data', {}).get('history', [])
-                if isinstance(data, list):
-                    for item in data:
-                        if item.get('event') == "buy" and "creator" not in item.get('maker_token_tags'):
-                            return data
-            except Exception as e:
-                print(f"[🐲] Error fetching data on attempt {attempt+1} for contract {contractAddress}: {e}")
-            time.sleep(1)
+    def earlyBuyersdata(self, contractAddresses, threads=10, useProxies=False, buyers=40):
+        contractAddresses = cleanAddresses(contractAddresses, self.chain)
+        if not contractAddresses:
+            log("No valid contract addresses to scan.")
+            return
+        self.scraper = GmgnScraper(useProxies, chain=self.chain)
 
-        print(f"[🐲] Failed to fetch data after {retries} attempts for contract {contractAddress}.")
-        return []
-
-    def earlyBuyersdata(self, contractAddresses, threads, useProxies, buyers):
-        with ThreadPoolExecutor(max_workers=threads) as executor:
-            futures = {executor.submit(self.fetchEarlyBuyers, address, useProxies, buyers): address for address in contractAddresses}
-
+        with ThreadPoolExecutor(max_workers=max(1, min(threads, len(contractAddresses)))) as executor:
+            futures = {executor.submit(self.fetchEarlyBuyers, address, useProxies, buyers): address
+                       for address in contractAddresses}
             for future in as_completed(futures):
-                contract_address = futures[future]
-                response = future.result()
-                limited_response = response[:buyers] if len(response) >= buyers else response
-
-                if contract_address not in self.allData:
-                    self.allData[contract_address] = []
-
-                self.totalBuyers += len(limited_response)
-
-                for earlyBuyer in limited_response:
-                    address = earlyBuyer.get('maker')
-                    if address:
-                        self.addressFrequency[address] += 1
-                        self.allAddresses.add(address)
-
-                        bought_usd = f"${float(earlyBuyer['amount_usd']):,.2f}" if earlyBuyer.get('amount_usd') not in (None, "") else "?"
-                        total_profit = f"${float(earlyBuyer['realized_profit']):,.2f}" if earlyBuyer.get('realized_profit') not in (None, "") else "?"
-                        unrealized_profit = f"${float(earlyBuyer['unrealized_profit']):,.2f}" if earlyBuyer.get('unrealized_profit') not in (None, "") else "?"
-                        trades = str(earlyBuyer.get('total_trade', "?"))
-
-                        buyer_data = {
-                            "boughtUsd": bought_usd,
-                            "totalProfit": total_profit,
-                            "unrealizedProfit": unrealized_profit,
-                            "trades": trades,
-                        }
-                        self.allData[contract_address].append({address: buyer_data})
-
-        repeatedAddresses = [address for address, count in self.addressFrequency.items() if count > 1]
+                contractAddress = futures[future]
+                earlyBuyers = future.result() or []
+                self.totalBuyers += len(earlyBuyers)
+                entries = self.allData.setdefault(contractAddress, [])
+                for trade in earlyBuyers:
+                    address = trade["maker"]
+                    self.addressFrequency[address] += 1
+                    self.allAddresses.add(address)
+                    entries.append({address: {
+                        "boughtUsd": usd(trade.get("amount_usd")),
+                        "totalProfit": usd(trade.get("realized_profit")),
+                        "unrealizedProfit": usd(trade.get("unrealized_profit")),
+                        "trades": str(trade.get("total_trade", "?")),
+                        "timestamp": trade.get("timestamp"),
+                    }})
 
         if not self.allAddresses:
-            print(f"[🐲] No early buyers found for {len(contractAddresses)} token(s).")
+            log(f"No early buyers found for {len(contractAddresses)} token(s).")
             return
 
-        identifier = self.shorten(next(iter(self.allAddresses)))
+        folder = ensureDir(os.path.join("Dragon", "data", "Solana", "EarlyBuyers"))
+        identifier = shorten(contractAddresses[0])
+        repeated = sorted((a for a, c in self.addressFrequency.items() if c > 1),
+                          key=lambda a: -self.addressFrequency[a])
 
-        with open(f'Dragon/data/Solana/EarlyBuyers/allTopAddresses_{identifier}.txt', 'w') as av:
-            for address in self.allAddresses:
-                av.write(f"{address}\n")
+        with open(os.path.join(folder, f"allTopAddresses_{identifier}.txt"), "w") as fileObj:
+            fileObj.writelines(f"{a}\n" for a in sorted(self.allAddresses, key=lambda a: -self.addressFrequency[a]))
+        if repeated:
+            with open(os.path.join(folder, f"repeatedEarlyBuyers_{identifier}.txt"), "w") as fileObj:
+                fileObj.writelines(f"{a}\n" for a in repeated)
+            log(f"Saved {len(repeated)} wallets that bought early on more than one token to "
+                f"repeatedEarlyBuyers_{identifier}.txt")
+        with open(os.path.join(folder, f"EarlyBuyers_{identifier}.json"), "w") as fileObj:
+            json.dump(self.allData, fileObj, indent=4)
 
-        if repeatedAddresses:
-            with open(f'Dragon/data/Solana/EarlyBuyers/repeatedEarlyBuyers_{identifier}.txt', 'w') as ra:
-                for address in repeatedAddresses:
-                    ra.write(f"{address}\n")
-            print(f"[🐲] Saved {len(repeatedAddresses)} repeated addresses to repeatedEarlyBuyers_{identifier}.txt")
-
-        with open(f'Dragon/data/Solana/EarlyBuyers/EarlyBuyers_{identifier}.json', 'w') as tt:
-            json.dump(self.allData, tt, indent=4)
-
-        print(f"[🐲] Saved {self.totalBuyers} early buyers for {len(contractAddresses)} tokens to allTopAddresses_{identifier}.txt")
-        print(f"[🐲] Saved {len(self.allAddresses)} early buyer addresses to EarlyBuyers_{identifier}.json")
+        log(f"Saved {self.totalBuyers} early buys from {len(self.allAddresses)} wallets "
+            f"across {len(contractAddresses)} token(s) to EarlyBuyers_{identifier}.json")

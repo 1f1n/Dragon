@@ -1,170 +1,95 @@
 import json
+import os
 import random
-import tls_client
+from collections import defaultdict
 
-from fake_useragent import UserAgent
-import time
+from Dragon.net import GmgnScraper, ensureDir, shorten, toFloat
+from Dragon.trades import iterTradePages
 
-#test5
 
-ua = UserAgent(os='linux', browsers=['firefox'])
+def tradeAmount(trade: dict) -> float:
+    for key in ("base_amount", "token_amount", "amount"):
+        value = toFloat(trade.get(key))
+        if value is not None:
+            return value
+    return 0.0
+
 
 class BundleFinder:
+    """Checks whether a Solana token's dev and team buys were bundled.
 
-    def __init__(self):
-        self.txHashes = set()
-        self.formatTokens = lambda x: float(x) / 1_000_000
-        self.sendRequest = tls_client.Session(client_identifier='chrome_103')
-        
-        self.shorten = lambda s: f"{s[:4]}...{s[-5:]}" if len(s) >= 9 else "?"
-    
-    def randomise(self):
-        self.identifier = random.choice([browser for browser in tls_client.settings.ClientIdentifiers.__args__ if browser.startswith(('chrome', 'safari', 'firefox', 'opera'))])
-        self.sendRequest = tls_client.Session(random_tls_extension_order=True, client_identifier=self.identifier)
+    Buys are grouped by transaction and by timestamp straight from GMGN's trade
+    data. The old version looked up every transaction twice on solana.fm,
+    one at a time, and crashed if GMGN failed three times.
+    """
 
-        parts = self.identifier.split('_')
-        identifier, version, *rest = parts
-        other = rest[0] if rest else None
-        
-        os = 'windows'
-        if identifier == 'opera':
-            identifier = 'chrome'
-        elif version == 'ios':
-            os = 'ios'
-        else:
-            os = 'windows'
+    chain = "sol"
 
-        self.user_agent = UserAgent(browsers=[identifier], os=[os]).random
-
-        self.headers = {
-            'Host': 'gmgn.ai',
-            'accept': 'application/json, text/plain, */*',
-            'accept-language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-            'dnt': '1',
-            'priority': 'u=1, i',
-            'referer': 'https://gmgn.ai/?chain=sol',
-            'user-agent': self.user_agent
-        }
-    
-    def prettyPrint(self, bundleData: dict, contractAddress: str):
-        isBundled = bundleData['bundleDetected']
-        developerInformation = bundleData['developerInfo']
-        transactions = bundleData['transactions']
-        bundledAmount = developerInformation['bundledAmount']
-        bundledPercentage = developerInformation['percentageOfSupply']
-
-        text = (
-            f"[🐲] Bundled: ✅\n" if isBundled else f"[🐲] Bundled: ❌\n"
-            f"[🐲] Transactions: {transactions:,}"
-        )
-
-        text += f"\n[🐲] Total Amount: {bundledAmount:,.2f}\n[🐲] Total Percentage: {bundledPercentage * 100:,.2f}%"
-
-        filename = f"bundle_{self.shorten(contractAddress)}_{random.randint(1111, 9999)}.json"
-
-        with open(f'Dragon/data/Solana/bundleData/{filename}', 'w') as f:
-            json.dump(bundleData, f, indent=4)
-
-        text += f"\n[🐲] Saved data to {filename}\n"
-
-        return text
+    def __init__(self, useProxies=False):
+        self.scraper = GmgnScraper(useProxies, chain=self.chain)
+        self.trades = []
 
     def teamTrades(self, contractAddress):
-        url = f"https://gmgn.ai/defi/quotation/v1/trades/sol/{contractAddress}?limit=100&maker=&tag%5B%5D=creator&tag%5B%5D=dev_team"
-        retries = 3
-        
-        for attempt in range(retries):
-            self.randomise()
-            try:
-                info = self.sendRequest.get(f"https://gmgn.ai/defi/quotation/v1/tokens/sol/{contractAddress}", headers=self.headers, allow_redirects=True).json()
-                response = self.sendRequest.get(url, headers=self.headers, allow_redirects=True).json()['data']['history']
-                break
-            except Exception:
-                print(f"[🐲] Error fetching data on attempt, trying backup..")
-            
-            time.sleep(1)  
+        info = self.scraper.getData(f"https://gmgn.ai/defi/quotation/v1/tokens/{self.chain}/{contractAddress}") or {}
+        token = info.get("token", info) if isinstance(info, dict) else {}
+        totalSupply = toFloat(token.get("total_supply")) or 0.0
 
+        params = {"tag[]": ["creator", "dev_team"]}
+        self.trades = [
+            trade
+            for history in iterTradePages(self.scraper, self.chain, contractAddress, params=params, maxPages=5)
+            for trade in history
+            if trade.get("event") == "buy"
+        ]
+        txHashes = {trade.get("tx_hash") for trade in self.trades if trade.get("tx_hash")}
+        return txHashes, totalSupply
 
-        totalSupply = info['total_supply']
-    
-        for buy in response:
-            if buy['event'] == "buy":
-                self.txHashes.add(buy['tx_hash'])
+    def checkBundle(self, txHashes, totalSupply):
+        byTx = defaultdict(list)
+        bySecond = defaultdict(set)
+        for trade in self.trades:
+            byTx[trade.get("tx_hash")].append(trade)
+            bySecond[trade.get("timestamp")].add(trade.get("maker"))
 
-        return self.txHashes, totalSupply
+        details = {}
+        totalAmount = 0.0
+        for txHash, trades in byTx.items():
+            amounts = [tradeAmount(trade) for trade in trades]
+            totalAmount += sum(amounts)
+            details[txHash] = {
+                "makers": sorted({trade.get("maker") for trade in trades if trade.get("maker")}),
+                "amounts": amounts,
+                "amountsPercentages": [a / totalSupply * 100 if totalSupply else None for a in amounts],
+            }
 
-    def checkBundle(self, txHashes: set, totalSupply: int):
-        total_amount = 0.00
-        transactions = 0
+        multiWalletTx = [tx for tx, trades in byTx.items() if len({t.get("maker") for t in trades}) > 1]
+        sameSecond = [ts for ts, makers in bySecond.items() if ts and len(makers) > 1]
 
-        data = {
-            "transactions": 0,
-            "totalAmount": 0.00,
-            "bundleDetected": False,
-            "transactionDetails": {}
+        return {
+            "transactions": len(byTx),
+            "totalAmount": totalAmount,
+            "bundleDetected": bool(multiWalletTx or sameSecond),
+            "multiWalletTransactions": multiWalletTx,
+            "sameSecondBuys": len(sameSecond),
+            "transactionDetails": details,
+            "developerInfo": {
+                "bundledAmount": totalAmount,
+                "percentageOfSupply": totalAmount / totalSupply if totalSupply else 0.0,
+            },
         }
 
-        for txHash in self.txHashes:
-            url = f"https://api.solana.fm/v0/transfers/{txHash}"
-            retries = 3
-            
-            for attempt in range(retries):
-                try:
-                    response = self.sendRequest.get(url).json().get('result', {}).get('data', [])
-                    if response:
-                        break
-                except Exception as e:
-                    print(f"[🐲] Error fetching transaction data for {txHash} on attempt {attempt + 1}.")
-                time.sleep(1)
-
-            if isinstance(response, list):
-                for action in response:
-                    if action.get('action') == "transfer" and action.get("token") != "":
-                        amount = self.formatTokens(action.get('amount'))
-                        total_amount += amount
-                        transactions += 1
-
-        data['transactions'] = transactions
-        data['totalAmount'] = total_amount
-
-        if transactions > 1:
-            data['bundleDetected'] = True
-
-        transactionsDetails = {}
-
-        for txHash in txHashes:
-            url = f"https://api.solana.fm/v0/transfers/{txHash}"
-            
-            for attempt in range(retries):
-                try:
-                    response = self.sendRequest.get(url).json().get('result', {}).get('data', [])
-                    if response:
-                        break
-                except Exception as e:
-                    print(f"Error fetching transaction data for {txHash} on attempt {attempt + 1}.")
-                time.sleep(1)
-
-            if isinstance(response, list):
-                amounts = []
-                for action in response:    
-                    if action.get('action') == "transfer" and action.get("token") != "":
-                        amount = self.formatTokens(action.get('amount'))
-                        amounts.append(amount)
-                if amounts:
-                    amountsPercentages = [(amount / totalSupply * 100) for amount in amounts]
-                    
-                    transactionsDetails[txHash] = {
-                        "amounts": amounts,
-                        "amountsPercentages": amountsPercentages
-                    }
-
-        data['transactionDetails'] = transactionsDetails
-
-        developerInfo = {
-            "bundledAmount": total_amount,
-            "percentageOfSupply": total_amount / totalSupply
-        }
-
-        data['developerInfo'] = developerInfo
-        
-        return data
+    def prettyPrint(self, bundleData: dict, contractAddress: str):
+        developer = bundleData["developerInfo"]
+        text = (
+            f"[🐲] Bundled: {'✅' if bundleData['bundleDetected'] else '❌'}\n"
+            f"[🐲] Dev/team buy transactions: {bundleData['transactions']:,}\n"
+            f"[🐲] Transactions with several wallets: {len(bundleData['multiWalletTransactions'])}\n"
+            f"[🐲] Seconds with buys from several dev/team wallets: {bundleData['sameSecondBuys']}\n"
+            f"[🐲] Total Amount: {developer['bundledAmount']:,.2f}\n"
+            f"[🐲] Total Percentage: {developer['percentageOfSupply'] * 100:,.2f}%"
+        )
+        folder = ensureDir(os.path.join("Dragon", "data", "Solana", "bundleData"))
+        filename = f"bundle_{shorten(contractAddress)}_{random.randint(1111, 9999)}.json"
+        with open(os.path.join(folder, filename), "w") as fileObj:
+            json.dump(bundleData, fileObj, indent=4)
+        return text + f"\n[🐲] Saved data to {filename}\n"
